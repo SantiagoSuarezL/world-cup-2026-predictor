@@ -19,6 +19,7 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 # ---------------------------------------------------------------------------
@@ -54,17 +55,31 @@ def main() -> None:
     t0 = time.perf_counter()
 
     # ── 1. Carga única de datos ──────────────────────────────────────
-    print("[1/5] Cargando datos y normalizando ...")
+    print("[1/6] Cargando datos y normalizando ...")
     data = load_all()
     teams_df = data["teams_2026"]
 
     # ── 2. Power ratings (una sola vez) ──────────────────────────────
-    print("[2/5] Calculando power ratings ...")
+    print("[2/6] Calculando power ratings ...")
     teams_power = estimate_power(teams_df)
     power_dict: dict[str, float] = dict(
         zip(teams_power["team"], teams_power["power_rating"])
     )
     equipos: list[str] = sorted(teams_power["team"].tolist())
+
+    # ── Codificación numérica de fases para tracking ─────────────────
+    FASE_CODIGO: dict[str, int] = {
+        "Fase de Grupos": 0,
+        "16avos": 1,
+        "Octavos": 2,
+        "Cuartos": 3,
+        "Semifinal": 4,
+        "Finalista": 5,
+        "Campeón": 6,
+    }
+    team_to_idx: dict[str, int] = {t: i for i, t in enumerate(equipos)}
+    tracking = np.zeros((N_SIMULACIONES, len(equipos)), dtype=np.int8)
+    all_brackets: list[list[dict]] = []
 
     # ── Pre‑procesar fixtures a dict nativo (UNA VEZ fuera del loop) ─
     fixtures_df = data["fixtures"]
@@ -79,13 +94,13 @@ def main() -> None:
         ))
 
     # ── 3. Inicializar contenedor de conteos ─────────────────────────
-    print("[3/5] Inicializando estructura de datos ...")
+    print("[3/6] Inicializando estructura de datos ...")
     conteos: dict[str, dict[str, int]] = {
         equipo: {fase: 0 for fase in FASES} for equipo in equipos
     }
 
     # ── 4. Bucle Monte Carlo  (SIN DataFrames dentro del loop) ───────
-    print(f"[4/5] Ejecutando {N_SIMULACIONES:,} simulaciones Monte Carlo ...")
+    print(f"[4/6] Ejecutando {N_SIMULACIONES:,} simulaciones Monte Carlo ...")
 
     for sim in range(1, N_SIMULACIONES + 1):
         # --- 4a. Fase de Grupos → list[list[dict]] (standings) --------
@@ -127,14 +142,19 @@ def main() -> None:
         for equipo in equipos:
             if equipo not in clasificados_teams:
                 conteos[equipo]["Fase de Grupos"] += 1
+                # tracking[sim-1] ya es 0 por defecto (Fase de Grupos)
 
         # --- 4e. Eliminación Directa (silenciosa, Poisson batallón) ---
-        ronda_equipos = simular_eliminatorias_silencioso(
-            clasificados, power_dict
+        ronda_equipos, detalles = simular_eliminatorias_silencioso(
+            clasificados, power_dict, return_details=True
         )
 
         for equipo, fase in ronda_equipos.items():
+            idx = team_to_idx[equipo]
+            tracking[sim - 1, idx] = FASE_CODIGO[fase]
             conteos[equipo][fase] += 1
+
+        all_brackets.append(detalles)
 
         # Progreso cada 1000 simulaciones
         if sim % 1000 == 0:
@@ -145,7 +165,7 @@ def main() -> None:
             )
 
     # ── 5. Cálculo de Probabilidades y Exportación ───────────────────
-    print("[5/5] Calculando probabilidades y exportando ...")
+    print("[5/6] Calculando probabilidades y exportando ...")
 
     porcentajes: dict[str, dict[str, float]] = {
         equipo: {
@@ -167,6 +187,60 @@ def main() -> None:
     out_path = out_dir / "predicciones_globales_mundial2026.csv"
     df_pred.to_csv(out_path, index=False)
     print(f"\n[OK] Predicciones exportadas a: {out_path}")
+
+    # ── 6. Mundial Medoide — simulación más representativa ──────────
+    print("[6/6] Buscando el Mundial Medoide (MSE mínimo)...")
+
+    mean_vector = tracking.mean(axis=0)
+    mse = ((tracking - mean_vector) ** 2).mean(axis=1)
+    medoid_idx = int(np.argmin(mse))
+    medoid_mse = mse[medoid_idx]
+    print(f"  → Medoide en simulación #{medoid_idx}  (MSE = {medoid_mse:.4f})")
+
+    df_bracket = pd.DataFrame(all_brackets[medoid_idx])
+    bracket_out = out_dir / "bracket_definitivo_medoide.csv"
+    df_bracket.to_csv(bracket_out, index=False)
+    print(f"  → Bracket exportado a: {bracket_out}")
+
+    # ── Enfoque 3: La Simulación Dorada (Semilla #42) ──────────────
+    print("\n[7/7] Ejecutando la Simulación Dorada (Semilla #42)...")
+
+    np.random.seed(42)
+
+    standings_list_dorada = simular_fase_de_grupos(power_dict, fixtures_dict, grupos)
+    top8_teams_dorada = seleccionar_mejores_terceros(standings_list_dorada)
+    top8_set_dorada = set(top8_teams_dorada)
+
+    clasificados_dorada: list[dict] = []
+    for gs in standings_list_dorada:
+        grupo = gs[0]["group"]
+        for row in gs:
+            pos = row["pos"]
+            team = row["team"]
+            if pos == 1:
+                clasificados_dorada.append({
+                    "team": team, "group": grupo,
+                    "qualification": "1st Group",
+                })
+            elif pos == 2:
+                clasificados_dorada.append({
+                    "team": team, "group": grupo,
+                    "qualification": "2nd Group",
+                })
+            elif pos == 3 and team in top8_set_dorada:
+                clasificados_dorada.append({
+                    "team": team, "group": grupo,
+                    "qualification": "Best 3rd",
+                })
+
+    _, detalles_dorada = simular_eliminatorias_silencioso(
+        clasificados_dorada, power_dict, return_details=True
+    )
+
+    df_bracket_dorada = pd.DataFrame(detalles_dorada)
+    bracket_dorada_out = out_dir / "bracket_definitivo_semilla.csv"
+    df_bracket_dorada.to_csv(bracket_dorada_out, index=False)
+    print(f"→ Simulación Dorada (Semilla #42) exportada a: {bracket_dorada_out}")
 
     # ── Top 5 Campeones ─────────────────────────────────────────────
     print("\n═══════════ TOP 5 — PROBABILIDAD DE SER CAMPEÓN ═══════════")

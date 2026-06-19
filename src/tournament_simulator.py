@@ -186,10 +186,11 @@ def simular_ronda(
 def simular_eliminatorias_silencioso(
     clasificados: list[dict],
     power_dict: dict[str, float],
-) -> dict[str, str]:
+    return_details: bool = False,
+) -> dict[str, str] | tuple[dict[str, str], list[dict]]:
     """Ejecuta la eliminación directa en SILENCIO (sin prints).
 
-    Utiliza una sola llamada a ``poisson.rvs`` por ronda para minimizar
+    Utiliza una sola llamada a ``numpy.random.poisson`` por ronda para minimizar
     el overhead de scipy.
 
     Parámetros
@@ -198,17 +199,21 @@ def simular_eliminatorias_silencioso(
         Lista de 32 dicts con claves ``team``, ``group``, ``qualification``.
     power_dict : dict[str, float]
         Mapeo ``{team: power_rating}``.
+    return_details : bool
+        Si es ``True``, retorna además la lista de dicts con el detalle de
+        cada partido (Fase, Equipo_1, Goles_1, Goles_2, Equipo_2, Penales_Ganador).
 
     Retorna
     -------
-    dict[str, str]
-        ``{team: fase_eliminacion}`` donde fase es una de:
-        '16avos', 'Octavos', 'Cuartos', 'Semifinal', 'Finalista', 'Campeón'.
+    dict[str, str] | tuple[dict[str, str], list[dict]]
+        Por defecto solo el mapa ``{team: fase_eliminacion}``.
+        Si ``return_details=True``, retorna ``(mapa, lista_detalles)``.
     """
     llave_32 = armar_llave_32(clasificados)
 
     def _resolver_ronda(
-        matches: list[tuple[str, str]], fase_perdedor: str
+        matches: list[tuple[str, str]], fase_perdedor: str,
+        detalles: list | None = None,
     ) -> tuple[list[str], dict[str, str]]:
         n = len(matches)
         lambdas = [0.0] * (n * 2)
@@ -225,33 +230,59 @@ def simular_eliminatorias_silencioso(
         ronda_result: dict[str, str] = {}
         for i, (t1, t2) in enumerate(matches):
             g1, g2 = goles[i * 2], goles[i * 2 + 1]
+            penales_ganador = ""
             if g1 != g2:
                 ganador = t1 if g1 > g2 else t2
             else:
                 ganador = _penaltis(t1, t2, power_dict)
+                penales_ganador = ganador
             perdedor = t2 if ganador == t1 else t1
             ronda_result[perdedor] = fase_perdedor
             winners.append(ganador)
+            if detalles is not None:
+                detalles.append({
+                    "Fase": fase_perdedor,
+                    "Equipo_1": t1,
+                    "Goles_1": int(g1),
+                    "Goles_2": int(g2),
+                    "Equipo_2": t2,
+                    "Penales_Ganador": penales_ganador,
+                })
         return winners, ronda_result
 
     resultados: dict[str, str] = {}
+    todos_detalles: list[dict] = [] if return_details else None
 
-    winners, elim = _resolver_ronda(llave_32, "16avos")
+    winners, elim = _resolver_ronda(llave_32, "16avos", todos_detalles)
     resultados.update(elim)
 
-    winners, elim = _resolver_ronda(_next_round_bracket(winners), "Octavos")
+    winners, elim = _resolver_ronda(_next_round_bracket(winners), "Octavos", todos_detalles)
     resultados.update(elim)
 
-    winners, elim = _resolver_ronda(_next_round_bracket(winners), "Cuartos")
+    winners, elim = _resolver_ronda(_next_round_bracket(winners), "Cuartos", todos_detalles)
     resultados.update(elim)
 
-    winners, elim = _resolver_ronda(_next_round_bracket(winners), "Semifinal")
+    winners, elim = _resolver_ronda(_next_round_bracket(winners), "Semifinal", todos_detalles)
     resultados.update(elim)
 
     ganador, g1, g2 = definir_ganador(winners[0], winners[1], power_dict)
     perdedor = winners[1] if ganador == winners[0] else winners[0]
     resultados[perdedor] = "Finalista"
     resultados[ganador] = "Campeón"
+
+    if return_details:
+        penales_ganador = ""
+        if g1 == g2:
+            penales_ganador = ganador
+        todos_detalles.append({
+            "Fase": "Final",
+            "Equipo_1": winners[0],
+            "Goles_1": int(g1),
+            "Goles_2": int(g2),
+            "Equipo_2": winners[1],
+            "Penales_Ganador": penales_ganador,
+        })
+        return resultados, todos_detalles
 
     return resultados
 

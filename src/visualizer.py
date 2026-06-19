@@ -188,14 +188,99 @@ def plot_analisis_mistica(df_teams: pd.DataFrame) -> None:
     print(f"✓ Gráfico guardado: {path}")
 
 
+def plot_bracket_medoide(df_bracket: pd.DataFrame) -> None:
+    phases = ['16avos', 'Octavos', 'Cuartos', 'Semifinal', 'Final']
+    phase_x = dict(zip(phases, [0, 4, 8, 12, 16]))
+
+    matches = {}
+    for p in phases:
+        df_p = df_bracket[df_bracket['Fase'] == p].reset_index(drop=True)
+        matches[p] = [row for _, row in df_p.iterrows()]
+
+    def get_winner(row):
+        if row['Goles_1'] > row['Goles_2']:
+            return row['Equipo_1']
+        if row['Goles_2'] > row['Goles_1']:
+            return row['Equipo_2']
+        return row['Penales_Ganador']
+
+    y_16 = list(range(16))
+    y_oc = [(y_16[2*j] + y_16[2*j+1]) / 2 for j in range(8)]
+    y_cu = [(y_oc[2*j] + y_oc[2*j+1]) / 2 for j in range(4)]
+    y_se = [(y_cu[2*j] + y_cu[2*j+1]) / 2 for j in range(2)]
+    y_fi = [(y_se[0] + y_se[1]) / 2]
+    y_pos = dict(zip(phases, [y_16, y_oc, y_cu, y_se, y_fi]))
+
+    fig, ax = plt.subplots(figsize=(24, 14))
+    ax.set_xlim(-1.5, 17.5)
+    ax.set_ylim(-0.5, 15.8)
+    ax.set_aspect('auto')
+    ax.axis('off')
+
+    for p in phases:
+        ax.text(phase_x[p], 15.5, p, ha='center', va='bottom', fontsize=13,
+                fontweight='bold', color='#2c3e50')
+
+    conn_kw = dict(color='#7f8c8d', lw=1.6, zorder=1, solid_capstyle='round')
+    for r in range(len(phases) - 1):
+        x_cur = phase_x[phases[r]]
+        x_nxt = phase_x[phases[r + 1]]
+        x_mid = (x_cur + x_nxt) / 2
+        for j in range(len(y_pos[phases[r + 1]])):
+            y_a = y_pos[phases[r]][2 * j]
+            y_b = y_pos[phases[r]][2 * j + 1]
+            y_p = y_pos[phases[r + 1]][j]
+            ax.plot([x_cur, x_mid], [y_a, y_a], **conn_kw)
+            ax.plot([x_cur, x_mid], [y_b, y_b], **conn_kw)
+            ax.plot([x_mid, x_mid], [y_a, y_b], **conn_kw)
+            ax.plot([x_mid, x_nxt], [y_p, y_p], **conn_kw)
+
+    for p in phases:
+        x = phase_x[p]
+        for i, row in enumerate(matches[p]):
+            y = y_pos[p][i]
+            g1, g2 = int(row['Goles_1']), int(row['Goles_2'])
+            team1, team2 = row['Equipo_1'], row['Equipo_2']
+            winner = get_winner(row)
+
+            label = f"{team1} ({g1}) - ({g2}) {team2}"
+            if pd.notna(row['Penales_Ganador']):
+                label += f"\n(pen: {row['Penales_Ganador']})"
+
+            w1 = 'bold' if winner == team1 else 'normal'
+            w2 = 'bold' if winner == team2 else 'normal'
+            c1 = '#2166ac' if winner == team1 else '#2c3e50'
+            c2 = '#2166ac' if winner == team2 else '#2c3e50'
+
+            dy_pen = 0.22 if pd.notna(row['Penales_Ganador']) else 0
+            ax.text(x - 0.05, y + dy_pen, team1, ha='right', va='center',
+                    fontsize=6.5, fontweight=w1, color=c1, zorder=3)
+            ax.text(x, y + dy_pen, f"({g1}) - ({g2})", ha='center', va='center',
+                    fontsize=6.5, color='#7f8c8d', zorder=3)
+            ax.text(x + 0.05, y + dy_pen, team2, ha='left', va='center',
+                    fontsize=6.5, fontweight=w2, color=c2, zorder=3)
+
+            if pd.notna(row['Penales_Ganador']):
+                ax.text(x, y - 0.28, f"pen: {row['Penales_Ganador']}",
+                        ha='center', va='top', fontsize=6, color='#e74c3c',
+                        style='italic', zorder=3)
+
+    path = FIGURES_DIR / 'bracket_definitivo_mundial.png'
+    fig.savefig(path, dpi=300, bbox_inches='tight')
+    plt.close(fig)
+    print(f"Grafico guardado: {path}")
+
+
 if __name__ == "__main__":
     _crear_carpeta_figuras()
 
     path_pred = PROCESSED_DIR / "predicciones_globales_mundial2026.csv"
     path_teams = PROCESSED_DIR / "teams_with_power.csv"
+    path_bracket = PROCESSED_DIR / "bracket_definitivo_medoide.csv"
 
     df_pred = pd.read_csv(path_pred)
     df_teams = pd.read_csv(path_teams)
+    df_bracket = pd.read_csv(path_bracket)
 
     print("Generando visualizaciones...\n")
 
@@ -203,5 +288,6 @@ if __name__ == "__main__":
     plot_heatmap_supervivencia(df_pred)
     plot_comparativa_anfitriones(df_pred)
     plot_analisis_mistica(df_teams)
+    plot_bracket_medoide(df_bracket)
 
     print(f"\nListo. Todos los gráficos se guardaron en: {FIGURES_DIR}/")
